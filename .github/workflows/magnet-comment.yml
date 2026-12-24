@@ -14,7 +14,7 @@ jobs:
       summary: ${{ steps.scores.outputs.summary }}
     steps:
       - id: scores
-        uses: aaryapatel9/contributor-magnet@9c34dc164b5f8d945cd26b5b2b553b628d64d1a2
+        uses: aaryapatel9/contributor-magnet@1aa5516c2e1da0f5cad60a0551813a06b11a17fb
         with:
           mode: read
 
@@ -26,7 +26,7 @@ jobs:
     concurrency:
       group: magnet-comment-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
     steps:
-      - uses: aaryapatel9/contributor-magnet@9c34dc164b5f8d945cd26b5b2b553b628d64d1a2
+      - uses: aaryapatel9/contributor-magnet@1aa5516c2e1da0f5cad60a0551813a06b11a17fb
         with:
           mode: comment
           summary: ${{ needs.read.outputs.summary }}

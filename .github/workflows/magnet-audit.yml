@@ -6,4 +6,4 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: aaryapatel9/contributor-magnet@9c34dc164b5f8d945cd26b5b2b553b628d64d1a2
+      - uses: aaryapatel9/contributor-magnet@1aa5516c2e1da0f5cad60a0551813a06b11a17fb
