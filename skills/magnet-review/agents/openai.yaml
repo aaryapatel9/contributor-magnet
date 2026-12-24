@@ -1,4 +1,0 @@
-interface:
-  display_name: "Magnet Review"
-  short_description: "Triage and review open PRs at scale"
-  default_prompt: "Use $magnet-review to go through the open PRs."

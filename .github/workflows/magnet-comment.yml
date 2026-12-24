@@ -1,0 +1,68 @@
+name: Magnet comment
+on:
+  workflow_run:
+    workflows: [Magnet audit]
+    types: [completed]
+permissions: {}
+jobs:
+  read:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.path == '.github/workflows/magnet-audit.yml'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      summary: ${{ steps.scores.outputs.summary }}
+    steps:
+      - id: scores
+        uses: aaryapatel9/contributor-magnet@044f58542b5ad3508c37b789bc38267daaae448a
+        with:
+          mode: read
+
+  comment:
+    needs: read
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    concurrency:
+      group: magnet-comment-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+    steps:
+      - uses: aaryapatel9/contributor-magnet@044f58542b5ad3508c37b789bc38267daaae448a
+        with:
+          mode: comment
+          summary: ${{ needs.read.outputs.summary }}
+
+  fork-lookup:
+    needs: read
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 044f58542b5ad3508c37b789bc38267daaae448a
+          persist-credentials: false
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          SUMMARY: ${{ needs.read.outputs.summary }}
+        with:
+          script: |
+            const {publish} = require('./action.mjs');
+            const assert = require('node:assert/strict');
+            const run = {...context.payload.workflow_run, pull_requests: []};
+            const scores = {...JSON.parse(process.env.SUMMARY), number: 999999};
+            const reads = [], writes = [];
+            const pulls = { list: github.rest.pulls.list, get: async params => {
+              const result = await github.rest.pulls.get(params);
+              reads.push(result.data);
+              return result;
+            }};
+            const issues = { listComments: github.rest.issues.listComments, createComment: p => writes.push(p), updateComment: p => writes.push(p) };
+            const client = {rest: {pulls, issues}, paginate: (...args) => github.paginate(...args)};
+            await publish(client, context.repo, run, scores);
+            assert.equal(reads.length, 1);
+            assert.equal(reads[0].head.ref, 'verify/7-head');
+            assert.equal(reads[0].head.sha, run.head_sha);
+            assert.equal(writes.length, 1);
+            assert.notEqual(reads[0].number, scores.number);
+            console.log('Resolved PR #' + reads[0].number + ' with an empty PR array. Writes simulated.');
