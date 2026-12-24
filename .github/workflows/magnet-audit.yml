@@ -1,0 +1,9 @@
+name: Magnet audit
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: aaryapatel9/contributor-magnet@9c34dc164b5f8d945cd26b5b2b553b628d64d1a2

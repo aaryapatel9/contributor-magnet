@@ -1,0 +1,32 @@
+name: Magnet comment
+on:
+  workflow_run:
+    workflows: [Magnet audit]
+    types: [completed]
+permissions: {}
+jobs:
+  read:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.path == '.github/workflows/magnet-audit.yml'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      summary: ${{ steps.scores.outputs.summary }}
+    steps:
+      - id: scores
+        uses: aaryapatel9/contributor-magnet@9c34dc164b5f8d945cd26b5b2b553b628d64d1a2
+        with:
+          mode: read
+
+  comment:
+    needs: read
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    concurrency:
+      group: magnet-comment-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+    steps:
+      - uses: aaryapatel9/contributor-magnet@9c34dc164b5f8d945cd26b5b2b553b628d64d1a2
+        with:
+          mode: comment
+          summary: ${{ needs.read.outputs.summary }}
