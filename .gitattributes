@@ -1,7 +1,0 @@
-* text=auto eol=lf
-*.png binary
-*.gif binary
-*.webp binary
-
-# Keep iCalendar CRLF line endings in the published raw file.
-*.ics -text
