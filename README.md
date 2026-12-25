@@ -1,1 +1,1 @@
-Bot translation test fixture
+Bot translation test fixture for issue 21
