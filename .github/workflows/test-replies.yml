@@ -1,0 +1,219 @@
+name: Verify idle and merge translations
+on:
+  push:
+    branches: [verify/21-head]
+permissions: {}
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 7cdf6e07c6bd50740439e35b222a9630a67ee56b
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: npm test
+  messages:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          MSG_REMINDER: "Hola @{login}, quedan {remaining} días para actualizar #{number}."
+          MSG_UNASSIGNED_IDLE: "@{login}, hemos liberado #{number} tras {days} días sin actividad."
+          MSG_THANKS_FIRST: "¡Gracias por tu primer PR, @{login}! [Más ideas]({gfi})"
+          MSG_THANKS: "¡Gracias @{login}! Ya llevas {count} PRs en {repo}. [Ayuda solicitada]({hw})"
+        with:
+          script: |
+            async function idle(github, context, process) {
+            const { owner, repo } = context.repo;
+            const DAY = 864e5;
+            const LIMIT = Number(process.env.DAYS_LIMIT || 7);
+            const REMIND = Number(process.env.REMIND_AFTER || 0);
+            const DRY = process.env.DRY_RUN === 'true';
+            const exempt = (process.env.EXEMPT_LABELS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+            const now = Date.now();
+            const permCache = new Map();
+
+            async function isTeam(login) {
+              if (!permCache.has(login)) {
+                let level = 'none';
+                try {
+                  const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: login });
+                  level = data.permission;
+                } catch {}
+                permCache.set(login, ['admin', 'maintain', 'write'].includes(level));
+              }
+              return permCache.get(login);
+            }
+
+            const issues = (await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: 'open', assignee: '*', per_page: 100,
+            })).filter((i) => !i.pull_request);
+
+            for (const issue of issues) {
+              const labels = issue.labels.map((l) => (typeof l === 'string' ? l : l.name).toLowerCase());
+              if (labels.some((l) => exempt.includes(l))) continue;
+
+              const [events, timeline, comments] = await Promise.all([
+                github.paginate('GET /repos/{owner}/{repo}/issues/{issue_number}/events', { owner, repo, issue_number: issue.number, per_page: 100 }),
+                github.paginate('GET /repos/{owner}/{repo}/issues/{issue_number}/timeline', { owner, repo, issue_number: issue.number, per_page: 100 }),
+                github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: issue.number, per_page: 100 }),
+              ]);
+
+              for (const login of issue.assignees.map((a) => a.login)) {
+                if (await isTeam(login)) continue;
+
+                const assigned = events
+                  .filter((e) => e.event === 'assigned' && e.assignee?.login === login)
+                  .map((e) => Date.parse(e.created_at));
+                if (!assigned.length) continue;
+                const since = Math.max(...assigned);
+
+                // An open or merged PR by them that references the issue: leave them alone.
+                const hasPR = timeline.some((e) => {
+                  if (e.event !== 'cross-referenced') return false;
+                  const src = e.source?.issue;
+                  if (!src?.pull_request || src.user?.login !== login) return false;
+                  return src.state === 'open' || Boolean(src.pull_request.merged_at);
+                });
+                if (hasPR) continue;
+
+                // Their own comments after assignment count as "still on it".
+                const lastWord = comments
+                  .filter((c) => c.user?.login === login && Date.parse(c.created_at) > since)
+                  .map((c) => Date.parse(c.created_at));
+                const clock = Math.max(since, ...lastWord);
+                const idleDays = (now - clock) / DAY;
+
+                const values = { login, owner, repo, number: issue.number, days: LIMIT };
+                const message = (template, fallback) => template?.trim()
+                  ? template.replace(/\{(\w+)\}/g, (token, key) => Object.hasOwn(values, key) ? values[key] : token)
+                  : fallback;
+                const reminder = `<!-- magnet:remind ${login} ${since} -->`;
+                const reminded = comments.some((c) =>
+                  c.user?.login === 'github-actions[bot]' && c.body?.startsWith(reminder));
+
+                if (idleDays >= LIMIT) {
+                  core.info(`#${issue.number}: unassign ${login} (${idleDays.toFixed(1)} days idle)`);
+                  if (DRY) continue;
+                  await github.rest.issues.removeAssignees({ owner, repo, issue_number: issue.number, assignees: [login] });
+                  if (process.env.ASSIGNED_LABEL && issue.assignees.length === 1) {
+                    await github.rest.issues.removeLabel({ owner, repo, issue_number: issue.number, name: process.env.ASSIGNED_LABEL }).catch(() => {});
+                  }
+                  await github.rest.issues.createComment({
+                    owner, repo, issue_number: issue.number,
+                    body: message(process.env.MSG_UNASSIGNED_IDLE, `@${login} it's been ${LIMIT} days without a PR or an update, so I've unassigned you to let someone else pick this up. No problem at all, and if you're still working on it, comment here and ask to be assigned again.`),
+                  });
+                } else if (REMIND && idleDays >= REMIND && !reminded) {
+                  core.info(`#${issue.number}: remind ${login}`);
+                  if (DRY) continue;
+                  values.remaining = Math.ceil(LIMIT - idleDays);
+                  await github.rest.issues.createComment({
+                    owner, repo, issue_number: issue.number,
+                    body: reminder + '\n' + message(process.env.MSG_REMINDER, `Hey @${login}, how's this going? If you're stuck, ask here and we'll help. Without a PR or an update in ${values.remaining} more day(s), the issue opens up for others. Opening a draft PR early is a great way to get feedback.`),
+                  });
+                }
+              }
+            }
+            }
+            async function thanks(github, context, process) {
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            const author = pr.user.login;
+            if (process.env.SKIP_TEAM === 'true' && ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(pr.author_association)) return;
+
+            const { data: merged } = await github.rest.search.issuesAndPullRequests({
+              q: `repo:${owner}/${repo} is:pr is:merged author:${author}`, per_page: 1,
+            });
+            const count = merged.total_count;
+            const first = count <= 1;
+
+            // Ask for a star only on the first merge, and only if they haven't starred yet.
+            let starred = false;
+            try {
+              await github.request('GET /users/{username}/starred/{owner}/{repo}', { username: author, owner, repo });
+              starred = true;
+            } catch {}
+
+            const gfi = `https://github.com/${owner}/${repo}/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee`;
+            const hw = `https://github.com/${owner}/${repo}/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22+no%3Aassignee`;
+            const lines = first
+              ? [
+                  `🎉 Merged! Congratulations on your first contribution to ${repo}, @${author}.`,
+                  '',
+                  'Your avatar will appear on the contributors list shortly. Ready for the next one? Try a [help wanted](' + hw + ') issue, or another [good first issue](' + gfi + ') if you want something small.',
+                ]
+              : [
+                  `Merged, thanks @${author}! That's ${count} merged PRs here.`,
+                  '',
+                  `Looking for something bigger next? [help wanted](${hw}) issues are where the interesting work is.`,
+                ];
+            if (process.env.STAR_ASK === 'true' && first && !starred) {
+              lines.push('', `If you enjoyed working on ${repo}, a ⭐ on the repo helps other developers find it.`);
+            }
+            const template = first ? process.env.MSG_THANKS_FIRST : process.env.MSG_THANKS;
+            const values = { login: author, owner, repo, number: pr.number, count, gfi, hw };
+            const body = template?.trim()
+              ? template.replace(/\{(\w+)\}/g, (token, key) => Object.hasOwn(values, key) ? values[key] : token)
+              : lines.join('\n');
+            await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body });
+            }
+            const assert = require('node:assert/strict');
+            const target = { owner: 'aaryapatel9', repo: 'contributor-magnet', issue_number: 3 };
+            const {data: pr} = await github.rest.pulls.get({...context.repo, pull_number: 3});
+            assert.equal(pr.state, 'open');
+            assert.equal(pr.draft, true);
+            assert.equal(pr.base.ref, 'verify/21-base');
+            assert.equal(pr.head.ref, 'verify/21-head');
+            const user = {login: 'aaryapatel9'};
+            const issue = {number: 3, assignees: [user], labels: []};
+            const read = () => github.paginate(github.rest.issues.listComments, target);
+            let sent = 0, removed = 0, count = 1, since = Date.now() - 5.5 * 864e5;
+            const issues = {
+              listForRepo: async () => [issue], listComments: read,
+              removeAssignees: async () => {removed++},
+              createComment: async p => {
+                assert.equal(p.issue_number, 3);
+                const {data} = await github.rest.issues.createComment({...target,body:p.body});
+                assert.equal(data.user.login, 'github-actions[bot]');
+                assert.equal(data.body,p.body);
+                sent++;
+              }
+            };
+            const fake = {
+              rest: {issues, repos: {getCollaboratorPermissionLevel:async()=>({data:{permission:'read'}})},
+                search:{issuesAndPullRequests:async()=>({data:{total_count:count}})}},
+              request:async()=>{throw Error('No star')},
+              paginate: async route => typeof route === 'function' ? route() : route.endsWith('/events')
+                ? [{event:'assigned',assignee:user,created_at:new Date(since).toISOString()}] : []
+            };
+            const cfg = {env:{...process.env,REMIND_AFTER:'5',DAYS_LIMIT:'7',STAR_ASK:'true',SKIP_TEAM:'true'}};
+            await idle(fake,context,cfg);
+            assert.equal(sent,1);
+            await idle(fake,context,cfg);
+            assert.equal(sent,1);
+            console.log('Live bot marker recognized, duplicate reminder suppressed.');
+            since -= 3 * 864e5;
+            await idle(fake,context,{env:{...cfg.env, DRY_RUN:'true'}});
+            assert.equal(removed,0);
+            await idle(fake,context,cfg);
+            assert.equal(removed,1);
+            assert.equal(sent,2);
+            const merged = {repo:context.repo,payload:{pull_request:{user,number:3,merged:true,author_association:'NONE'}}};
+            await thanks(fake,merged,cfg);
+            count=3;
+            await thanks(fake,merged,cfg);
+            assert.equal(sent,4);
+            const bodies = (await read()).filter(c=>c.user.login==='github-actions[bot]').map(c=>c.body);
+            assert.ok(bodies.some(b=>b.startsWith('<!-- magnet:remind aaryapatel9 ') && b.includes('quedan 2 días')));
+            assert.ok(bodies.some(b=>b.includes('tras 7 días')));
+            assert.ok(bodies.some(b=>b.includes('primer PR') && b.includes('good+first+issue')));
+            assert.ok(bodies.some(b=>b.includes('3 PRs en contributor-magnet') && b.includes('help+wanted')));
+            console.log('Four translated comments verified via GitHub API. Assignment mutation stubbed.');
